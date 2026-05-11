@@ -19,6 +19,8 @@
 | Источник задач | Plane UI (основной) + Telegram бот |
 | Автономность | Агенты задают вопросы если неясно, ждут approve спеки |
 | Мультипроектность | Общий пул агентов + изолированные git-worktrees на задачу |
+| Этапы задачи | Статусы Plane и положение на канбан-доске |
+| Декомпозиция | Sub-issues + встроенный механизм связывания задач (blocked by) |
 | Результат | Проектный документ (без реализации) |
 
 ### 1.3 Границы системы
@@ -43,7 +45,7 @@
 | # | Роль | ID | Зона ответственности |
 |---|---|---|---|
 | 1 | PM / Аналитик | `@agent-pm` | Принимает тикет, уточняет требования, пишет spec.md, ждёт approve |
-| 2 | Tech Lead | `@agent-tl` | Архитектурное проектирование, декомпозиция на подзадачи, создание Plane sub-issues |
+| 2 | Tech Lead | `@agent-tl` | Архитектурное проектирование, декомпозиция на sub-issues, настройка связей blocked by |
 | 3 | Developer | `@agent-dev` | Реализация через TDD (Red → Green → Refactor), работа в изолированном git-worktree |
 | 4 | Code Reviewer | `@agent-cr` | Ревью PR: код-стайл, архитектура, безопасность, покрытие тестами |
 | 5 | QA / Tester | `@agent-qa` | Запуск тестов, edge-case анализ, баг-репорты. Работает параллельно с CR |
@@ -92,8 +94,9 @@ TICKET_CREATED
        │ Ждёт approve (команда /approve от пользователя)
        ▼
 ┌──────────────┐
-│  TL Agent    │  Читает spec → архитектура → декомпозиция
-│              │  Выход: architecture.md + Plane sub-issues
+│  TL Agent    │  Читает spec → архитектура → декомпозиция на sub-issues
+│              │  + настройка блокировок: родительский тикет blocked by sub-issues
+│              │  Выход: architecture.md + sub-issues со связями blocked by
 └──────┬───────┘
        │ n8n читает созданные sub-issues
        ▼
@@ -111,9 +114,9 @@ TICKET_CREATED
 │         [возврат      │        │  [return  [pass]    │
 │          на DEV]      │        │   to DEV]  │        │
 │                       ▼        ▼            ▼        │
-│                  CR passed + QA passed = done        │
+                  │ CR passed + QA passed = done        │
 └──────────────────────────────────────────────────────┘
-       │ Все sub-issues done
+       │ Все sub-issues done → родительский тикет разблокирован
        ▼
 ┌──────────────┐
 │  PM / TL     │  Финальная проверка → merge PR
@@ -145,7 +148,7 @@ TICKET_CREATED
 
 ### 3.4 Протокол взаимодействия агент ↔ n8n
 
-Каждый агент — stateless вызов OpenCode. Состояние хранится в Plane (labels, comments). n8n передаёт агенту только нужный контекст:
+Каждый агент — stateless вызов OpenCode. Состояние хранится в Plane (статусы, комментарии, положение на канбан-доске). n8n передаёт агенту только нужный контекст:
 
 ```json
 // Agent Input
@@ -179,18 +182,27 @@ TICKET_CREATED
 ```
 Тикет (Issue):
 ├── title, description        ← создаётся пользователем или Telegram ботом
-├── labels (stage:*):         ← проставляет n8n на каждом этапе
-│   ├── stage:spec            ← PM в работе
-│   ├── stage:spec_ready      ← Spec готов, ждёт approve
-│   ├── stage:planning        ← TL проектирует
-│   ├── stage:planning_done   ← Sub-issues созданы
-│   ├── stage:development     ← Dev в работе
-│   ├── stage:review_ready    ← PR создан, ждёт CR
-│   ├── stage:testing         ← QA в работе
-│   └── stage:done            ← Завершено
-├── labels (blocked:*):
+├── status:                   ← текущий этап, определяется статусом и колонкой на канбан-доске
+│   ├── Backlog               ← новый тикет, ещё не в работе
+│   ├── Spec Writing          ← PM анализирует и пишет спеку
+│   ├── Spec Review           ← Spec готов, ждёт approve пользователя
+│   ├── Planning              ← TL проектирует архитектуру
+│   ├── Development           ← Dev пишет код (TDD)
+│   ├── Review                ← CR ревьюит / QA тестирует
+│   └── Done                  ← Завершено
+├── labels (вспомогательные):
 │   ├── blocked:needs_input   ← Ждёт ответа пользователя
-│   └── blocked:external      ← Внешняя ошибка
+│   ├── blocked:external      ← Внешняя ошибка (API недоступен)
+│   └── priority:critical     ← Эскалированная задача
+├── relations (связи задач):  ← Встроенный механизм Plane
+│   ├── blocked by SUB-001    ← Родительский тикет заблокирован sub-issue
+│   ├── blocked by SUB-002    ← (не переходит в Done пока все sub-issues не готовы)
+│   ├── blocks                ← Sub-issue блокирует родительский
+│   └── related to BUG-003    ← Связанный баг-репорт
+├── sub_issues:               ← TL создаёт для декомпозиции
+│   ├── SUB-001: <название>   ← Каждый sub-issue проходит свой Dev→CR→QA цикл
+│   ├── SUB-002: <название>
+│   └── ...
 ├── comments:
 │   ├── spec.md (PM)          ← markdown-комментарий
 │   ├── architecture.md (TL)
@@ -199,15 +211,32 @@ TICKET_CREATED
 │   ├── test results (QA)
 │   ├── /approve, /retry      ← команды пользователя
 │   └── уточняющие вопросы    ← диалог агент ↔ пользователь
-├── sub_issues                ← TL создаёт, n8n читает для запуска
-├── attachments               ← логи, diff-ы, скриншоты
-└── states: Backlog → Ready → In Progress → In Review → Done
+└── attachments               ← логи, diff-ы, скриншоты
+```
+
+**Канбан-доска и n8n:**
+
+n8n отслеживает этап задачи по её положению на канбан-доске. Перемещение между колонками генерирует webhook `issue.updated`.
+
+```
+Канбан-доска:
+┌──────────┬──────────────┬───────────┬───────────┬───────────┬────────┬──────┐
+│ Backlog  │ Spec Writing │ Planning  │ Develop.  │ Review    │ Done   │      │
+│          │              │           │           │           │        │      │
+│ ISSUE-42 │ ISSUE-15     │ ISSUE-12  │ SUB-001   │ SUB-001   │ISSUE-08│      │
+│  → новый │  → PM        │  → TL     │  → Dev    │  → CR+QA  │ → done │      │
+│          │              │           │           │           │        │      │
+│          │ Spec Review  │           │           │           │        │      │
+│          │ ISSUE-15     │           │           │           │        │      │
+│          │  → ждёт      │           │           │           │        │      │
+│          │   /approve   │           │           │           │        │      │
+└──────────┴──────────────┴───────────┴───────────┴───────────┴────────┴──────┘
 ```
 
 **Webhook-и:**
 - `issue.create` → запуск пайплайна
 - `issue.comment.create` → проверка на `/approve`, `/retry`
-- `issue.update` → отслеживание смены статуса
+- `issue.update` → отслеживание смены статуса / колонки на канбан-доске
 
 ### 4.2 Telegram Bot
 
@@ -277,14 +306,14 @@ n8n → HTTP → OpenCode Server:
 
 ```
 Вход:  тикет Plane (title + description)
-Выход: spec.md в комментарии, label → stage:spec_ready
+Выход: spec.md в комментарии, перемещение тикета в Spec Review
 
 Алгоритм:
 1. Читает тикет, собирает контекст проекта (README, docs/, код)
 2. Если требования неясны:
    ├── Формулирует 1-3 конкретных вопроса
    ├── Оставляет комментарий в Plane с вопросами
-   └── n8n: label → blocked:needs_input, нотификация в Telegram
+   └── n8n: добавляет label blocked:needs_input, нотификация в Telegram
 3. Нет ответа > 24ч → повторная нотификация
 4. При получении ответа → возврат к анализу
 5. Когда всё ясно → пишет spec.md:
@@ -298,7 +327,7 @@ n8n → HTTP → OpenCode Server:
    ### Ограничения (out of scope)
 
 6. Постит spec.md комментарием + @mention пользователя
-7. n8n: label → stage:spec_ready, нотификация "Spec ready for review"
+7. n8n: перемещает тикет в колонку Spec Review, нотификация "Spec ready for review"
 
 Ограничения:
 - Не более 3 вопросов за раз
@@ -310,7 +339,7 @@ n8n → HTTP → OpenCode Server:
 
 ```
 Вход:  spec.md из предыдущего этапа
-Выход: architecture.md + Plane sub-issues
+Выход: architecture.md + Plane sub-issues со связями blocked by
 
 Алгоритм:
 1. Читает spec.md, изучает кодовую базу проекта
@@ -330,15 +359,21 @@ n8n → HTTP → OpenCode Server:
    ├── title = SUB-00N: <название>
    ├── description = описание + ожидаемый результат + зависимости
    ├── parent = исходный тикет
-   └── label = stage:development
+   └── статус: Backlog
 
-4. Постит architecture.md в комментарий
-5. n8n: label → stage:planning_done → запускает sub-issues
+4. Настраивает связи задач:
+   ├── Родительский тикет: blocked by SUB-001, blocked by SUB-002, ...
+   │   (родитель не перейдёт в Done пока все sub-issues не завершены)
+   └── Каждый sub-issue: blocks → родительский тикет
+
+5. Постит architecture.md в комментарий
+6. n8n: перемещает родительский тикет в Development, запускает sub-issues
 
 Ограничения:
 - Не пишет код реализации
 - Учитывает существующую архитектуру проекта
 - Sub-issues должны быть независимыми где возможно
+- Использует встроенный механизм связывания задач Plane
 ```
 
 ### 5.3 Developer Agent — TDD цикл
@@ -374,7 +409,7 @@ n8n → HTTP → OpenCode Server:
 ├── Запушить ветку
 ├── Создать PR/MR
 ├── Коммент в sub-issue: PR url + summary
-└── n8n: label → stage:review_ready
+└── n8n: перемещает sub-issue в колонку Review
 
 Ограничения:
 - Не может закоммитить если lint/typecheck/test не прошли
@@ -402,10 +437,10 @@ n8n → HTTP → OpenCode Server:
 
 Результат:
 ├── PASS:        "LGTM" + approve PR
-│                → n8n: label → stage:testing (если QA ещё не начал)
+│                → n8n: QA продолжает (уже в колонке Review)
 ├── PASS+NOTE:   approve с неблокирующими замечаниями
 └── FAIL:        Запрос изменений, комментарии к конкретным строкам
-                → n8n: label → stage:development, Dev исправляет
+                → n8n: перемещает sub-issue обратно в Development, Dev исправляет
 
 Ограничения:
 - Не исправляет код сам
@@ -432,11 +467,11 @@ n8n → HTTP → OpenCode Server:
 5. Пишет и запускает дополнительные тесты
 6. Результат:
    ├── PASS: коммент с test report (passed: N, failed: 0, coverage: X%)
-   │         → n8n: label → stage:testing_done
+   │         → n8n: CR passed + QA passed = перемещает sub-issue в Done
    ├── FAIL: детальный отчёт с трассировкой
-   │         → n8n: label → stage:development, Dev исправляет
+   │         → n8n: перемещает sub-issue обратно в Development, Dev исправляет
    └── BUG:  баг не покрытый тестами
-            → создаёт баг-репорт в Plane (новый тикет, parent=исходный)
+            → создаёт баг-репорт в Plane (новый тикет, related to исходный)
 
 Ограничения:
 - НЕ исправляет код. Только находит проблемы.
@@ -804,18 +839,31 @@ agents:
 
 ```
 Project:
-├── Labels (этапы):
-│   stage:spec, stage:spec_ready, stage:planning, stage:planning_done,
-│   stage:development, stage:review_ready, stage:testing, stage:done
-├── Labels (блокировки):
-│   blocked:needs_input, blocked:external
-├── Labels (приоритет эскалации):
-│   priority:critical
-├── States:
-│   Backlog → Ready → In Progress → In Review → Done
-└── Issue Template:
-    Title: [Feature] / [Bug] / [Refactor] <описание>
-    Description: свободный текст
+├── Статусы (Kanban columns):
+│   Backlog → Spec Writing → Spec Review → Planning → Development → Review → Done
+│
+├── Labels (вспомогательные):
+│   ├── blocked:needs_input    ← Ждёт ответа пользователя
+│   ├── blocked:external       ← Внешняя ошибка
+│   └── priority:critical      ← Эскалация
+│
+├── Механизм связывания задач (Relations):
+│   ├── blocked by             ← Задача заблокирована другой
+│   ├── blocks                  ← Задача блокирует другую
+│   └── related to             ← Общая связь (баг-репорты и т.д.)
+│
+├── Sub-issues:
+│   └── Декомпозиция родительской задачи. Каждый sub-issue проходит
+│       собственный цикл Dev → CR → QA
+│
+├── Issue Template:
+│   Title: [Feature] / [Bug] / [Refactor] <описание>
+│   Description: свободный текст
+│
+└── Webhooks:
+    ├── issue.create
+    ├── issue.comment.create
+    └── issue.update
 ```
 
 ### 8.7 Порядок первоначальной настройки
@@ -825,26 +873,28 @@ Project:
 **Шаг 1. Настройка Plane**
 
 ```
-1.1. Создать labels в Plane:
-     ├── stage:spec
-     ├── stage:spec_ready
-     ├── stage:planning
-     ├── stage:planning_done
-     ├── stage:development
-     ├── stage:review_ready
-     ├── stage:testing
-     ├── stage:done
+1.1. Настроить канбан-доску с колонками-статусами:
+     ├── Backlog
+     ├── Spec Writing    ← PM анализирует и пишет спеку
+     ├── Spec Review     ← Spec готов, ждёт /approve
+     ├── Planning        ← TL проектирует архитектуру
+     ├── Development     ← Dev пишет код (TDD)
+     ├── Review          ← CR ревьюит + QA тестирует
+     └── Done            ← Завершено
+
+1.2. Создать вспомогательные labels:
      ├── blocked:needs_input
      ├── blocked:external
      └── priority:critical
 
-1.2. Настроить workflow states:
-     Backlog → Ready → In Progress → In Review → Done
+1.3. Включить механизм связывания задач (Relations):
+     └── Убедиться что в проекте активны типы связей:
+         blocked by, blocks, related to
 
-1.3. Создать API токен:
+1.4. Создать API токен:
      Settings → API Tokens → Create → сохранить токен
 
-1.4. Настроить webhooks:
+1.5. Настроить webhooks:
      Settings → Webhooks → New Webhook
      ├── URL: https://<n8n-host>/webhook/plane
      ├── Events: issue.created, issue.updated, issue.comment.created
@@ -1019,15 +1069,20 @@ Project:
      Description: "Хочу чтобы пользователи могли логиниться через Google"
 
 7.2. Проверить прохождение пайплайна:
-     ├── PM: тикет получил label stage:spec, появился комментарий с вопросами
-     ├── PM: после ответа появился spec.md, label → stage:spec_ready
-     ├── User: /approve → label → stage:planning
-     ├── TL: появился architecture.md, созданы sub-issues
-     ├── Dev: для каждого sub-issue создан PR с TDD коммитами
+     ├── PM: тикет переместился в Spec Writing, появился комментарий с вопросами
+     ├── PM: после ответа — spec.md в комментарии, тикет в Spec Review
+     ├── User: /approve → тикет в Planning
+     ├── TL: появился architecture.md, созданы sub-issues,
+     │        родительский тикет: blocked by SUB-001, SUB-002, ...
+     │        все sub-issues в Backlog
+     ├── n8n: перемещает sub-issues в Development, Dev начинает TDD
+     ├── Dev: для каждого sub-issue создан PR с TDD коммитами,
+     │        sub-issue перемещён в Review
      ├── CR: PR получил review (approve или comments)
      ├── QA: test report в комментарии
-     ├── Merge: PR merged в main
-     └── Done: тикет получил label stage:done, нотификация в Telegram
+     ├── CR + QA passed → sub-issue в Done
+     ├── Все sub-issues в Done → родительский тикет разблокирован → Done
+     └── Нотификация в Telegram "Task completed: ISSUE-42"
 
 7.3. Проверить обработку ошибок:
      ├── Создать тикет с неоднозначным описанием → PM задаёт вопросы
