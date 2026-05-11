@@ -216,21 +216,20 @@ TICKET_CREATED
 
 **Канбан-доска и n8n:**
 
-n8n отслеживает этап задачи по её положению на канбан-доске. Перемещение между колонками генерирует webhook `issue.updated`.
+n8n отслеживает этап задачи по статусу и колонке. Смена статуса генерирует webhook `issue.updated`.
 
 ```
-Канбан-доска:
-┌──────────┬──────────────┬───────────┬───────────┬───────────┬────────┬──────┐
-│ Backlog  │ Spec Writing │ Planning  │ Develop.  │ Review    │ Done   │      │
-│          │              │           │           │           │        │      │
-│ ISSUE-42 │ ISSUE-15     │ ISSUE-12  │ SUB-001   │ SUB-001   │ISSUE-08│      │
-│  → новый │  → PM        │  → TL     │  → Dev    │  → CR+QA  │ → done │      │
-│          │              │           │           │           │        │      │
-│          │ Spec Review  │           │           │           │        │      │
-│          │ ISSUE-15     │           │           │           │        │      │
-│          │  → ждёт      │           │           │           │        │      │
-│          │   /approve   │           │           │           │        │      │
-└──────────┴──────────────┴───────────┴───────────┴───────────┴────────┴──────┘
+Канбан-доска (с группами статусов Plane):
+┌──────────┬──────────────┬─────────────┬───────────┬───────────┬──────────┬──────┐
+│ Backlog  │   Unstarted              │          Started        │Cancel   │ Done │
+│ (Backlog)│                          │                        │(Cancd)  │(Cmp) │
+├──────────┼──────────────┬─────────────┼───────────┬───────────┤         │      │
+│          │ Spec Writing │ Spec Review │ Planning  │ Develop.  │  Review │      │
+├──────────┼──────────────┼─────────────┼───────────┼───────────┼──────────┤      │
+│ISSUE-42  │ ISSUE-15     │ ISSUE-15    │ ISSUE-12  │ SUB-001   │ SUB-001  │DONE  │
+│  → новый │  → PM        │  → ждёт     │  → TL     │  → Dev    │ → CR+QA  │TICKET│
+│          │              │   /approve  │           │           │          │      │
+└──────────┴──────────────┴─────────────┴───────────┴───────────┴──────────┴──────┘
 ```
 
 **Webhook-и:**
@@ -838,32 +837,44 @@ agents:
 ### 8.6 Схема данных Plane
 
 ```
-Project:
-├── Статусы (Kanban columns):
-│   Backlog → Spec Writing → Spec Review → Planning → Development → Review → Done
-│
-├── Labels (вспомогательные):
-│   ├── blocked:needs_input    ← Ждёт ответа пользователя
-│   ├── blocked:external       ← Внешняя ошибка
-│   └── priority:critical      ← Эскалация
-│
-├── Механизм связывания задач (Relations):
-│   ├── blocked by             ← Задача заблокирована другой
-│   ├── blocks                  ← Задача блокирует другую
-│   └── related to             ← Общая связь (баг-репорты и т.д.)
-│
-├── Sub-issues:
-│   └── Декомпозиция родительской задачи. Каждый sub-issue проходит
-│       собственный цикл Dev → CR → QA
-│
-├── Issue Template:
-│   Title: [Feature] / [Bug] / [Refactor] <описание>
-│   Description: свободный текст
-│
-└── Webhooks:
-    ├── issue.create
-    ├── issue.comment.create
-    └── issue.update
+Статусы (7 колонок на канбан-доске):
+
+Группа статусов    Статус           Этап пайплайна
+─────────────────────────────────────────────────
+Backlog        →  Backlog          Новый тикет, ожидает запуска
+Unstarted      →  Spec Writing     PM анализирует, пишет спеку
+Unstarted      →  Spec Review      Spec готов, ждёт /approve
+Unstarted      →  Planning         TL проектирует архитектуру, декомпозиция
+Started        →  Development      Dev пишет код через TDD
+Started        →  Review           CR ревьюит + QA тестирует (параллельно)
+Completed      →  Done             Задача завершена
+Cancelled      →  Cancelled        Задача отменена
+
+Логика групп:
+- Backlog:         тикет создан, но ещё не взят в работу
+- Unstarted:       pre-implementation фаза (анализ, спека, планирование)
+- Started:         активная разработка (кодинг, ревью, тестирование)
+- Completed:       всё готово
+- Cancelled:       отменено
+
+Labels (вспомогательные):
+├── blocked:needs_input    ← Ждёт ответа пользователя
+├── blocked:external       ← Внешняя ошибка
+└── priority:critical      ← Эскалация
+
+Механизм связывания задач (Relations):
+├── blocked by             ← Задача заблокирована другой
+├── blocks                 ← Задача блокирует другую
+└── related to             ← Общая связь (баг-репорты и т.д.)
+
+Sub-issues:
+└── Декомпозиция родительской задачи. Каждый sub-issue проходит
+    собственный цикл Dev → CR → QA
+
+Webhooks:
+├── issue.create
+├── issue.comment.create
+└── issue.update           ← в т.ч. смена статуса/колонки
 ```
 
 ### 8.7 Порядок первоначальной настройки
@@ -873,14 +884,26 @@ Project:
 **Шаг 1. Настройка Plane**
 
 ```
-1.1. Настроить канбан-доску с колонками-статусами:
-     ├── Backlog
-     ├── Spec Writing    ← PM анализирует и пишет спеку
-     ├── Spec Review     ← Spec готов, ждёт /approve
-     ├── Planning        ← TL проектирует архитектуру
-     ├── Development     ← Dev пишет код (TDD)
-     ├── Review          ← CR ревьюит + QA тестирует
-     └── Done            ← Завершено
+1.1. Создать статусы (во вкладке Project Settings → States):
+     Группа Backlog:
+     └── Backlog (существующий, не трогаем)
+
+     Группа Unstarted:
+     ├── Spec Writing        ← PM анализирует и пишет спеку
+     ├── Spec Review         ← Spec готов, ждёт /approve
+     └── Planning            ← TL проектирует архитектуру
+     (существующий Todo можно удалить или переименовать)
+
+     Группа Started:
+     ├── Development         ← Dev пишет код через TDD
+     └── Review              ← CR ревьюит + QA тестирует
+     (существующий In Progress можно удалить или переименовать)
+
+     Группа Completed:
+     └── Done (существующий, не трогаем)
+
+     Группа Cancelled:
+     └── Cancelled (существующий, не трогаем)
 
 1.2. Создать вспомогательные labels:
      ├── blocked:needs_input
