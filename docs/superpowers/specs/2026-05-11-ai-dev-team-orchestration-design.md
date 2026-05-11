@@ -27,12 +27,12 @@
 - Архитектура команды AI-агентов и их роли
 - Модель оркестрации через n8n
 - Схема интеграций (Plane API, Git API, OpenCode API, Telegram)
-- Развёртывание и конфигурация
+- Настройка и конфигурация существующих сервисов
 
 **Не входит в scope:**
+- Развёртывание сервисов (Plane, n8n, OpenCode уже работают)
 - Реализация n8n workflows
 - Написание system-промптов агентов
-- Настройка production-окружения
 
 ---
 
@@ -585,34 +585,41 @@ QA не может pass если:
 
 ## 8. Развёртывание и конфигурация
 
-### 8.1 Архитектура развёртывания
+### 8.1 Инфраструктура (уже развёрнута)
+
+Все три сервиса работают. Задача — настроить их взаимодействие:
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     Инфраструктура                       │
-│                                                          │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌─────────┐ │
-│  │  Plane   │  │  n8n     │  │ OpenCode │  │   Git   │ │
-│  │ (Docker) │  │ (Docker) │  │  Server  │  │ Server  │ │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬────┘ │
-│       │              │              │              │     │
-│       └──────────────┼──────────────┼──────────────┘     │
-│                      │              │                    │
-│               ┌──────┴──────────────┴──────┐             │
-│               │       n8n (оркестратор)    │             │
-│               └──────────────┬─────────────┘             │
-│                              │                           │
-│  ┌───────────────────────────┼───────────────────────┐   │
-│  │              /workspace/.worktrees/                │   │
-│  │  ├── alpha-ISSUE-42/       ← изолированные        │   │
-│  │  ├── beta-ISSUE-15/           git-worktrees        │   │
-│  │  └── ...                                          │   │
-│  └───────────────────────────────────────────────────┘   │
-│                                                          │
-│  ┌───────────────────────────────────────────────────┐   │
-│  │              Telegram @plane_dev_bot               │   │
-│  └───────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────┘
+┌──────────┐  ┌──────────┐  ┌──────────┐  ┌─────────┐
+│  Plane   │  │  n8n     │  │ OpenCode │  │   Git   │
+│ (готов)  │  │ (готов)  │  │ (готов)  │  │ (готов) │
+└────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬────┘
+     │              │              │              │
+     └──────────────┼──────────────┼──────────────┘
+                    │              │
+             ┌──────┴──────────────┴──────┐
+             │       n8n (оркестратор)    │
+             │                            │
+             │  Workflows:                │
+             │  ├── dev-pipeline          │
+             │  ├── agent-pm              │
+             │  ├── agent-tl              │
+             │  ├── agent-dev             │
+             │  ├── agent-cr              │
+             │  ├── agent-qa              │
+             │  ├── git-workspace-manager │
+             │  └── telegram-bot          │
+             └──────────────┬─────────────┘
+                            │
+  ┌─────────────────────────┼───────────────────────┐
+  │              /workspace/.worktrees/              │
+  │  ├── alpha-ISSUE-42/   ← изолированные          │
+  │  ├── beta-ISSUE-15/       git-worktrees          │
+  │  └── ...                                        │
+  └─────────────────────────────────────────────────┘
+  ┌─────────────────────────────────────────────────┐
+  │              Telegram @plane_dev_bot             │
+  └─────────────────────────────────────────────────┘
 ```
 
 ### 8.2 Структура конфигурационных файлов
@@ -813,39 +820,224 @@ Project:
 
 ### 8.7 Порядок первоначальной настройки
 
+Все сервисы (Plane, n8n, OpenCode Server) уже развёрнуты. Ниже — пошаговая настройка и интеграция.
+
+**Шаг 1. Настройка Plane**
+
 ```
-Шаг 1. Docker Compose
-        ├── Plane (уже развёрнут)
-        ├── n8n (новый контейнер)
-        └── OpenCode Server (уже развёрнут)
+1.1. Создать labels в Plane:
+     ├── stage:spec
+     ├── stage:spec_ready
+     ├── stage:planning
+     ├── stage:planning_done
+     ├── stage:development
+     ├── stage:review_ready
+     ├── stage:testing
+     ├── stage:done
+     ├── blocked:needs_input
+     ├── blocked:external
+     └── priority:critical
 
-Шаг 2. Настройка Plane
-        ├── Создать labels (stage:*, blocked:*)
-        ├── Создать states (Backlog → Done)
-        ├── Настроить webhooks → n8n URL
-        └── Создать API токен для n8n
+1.2. Настроить workflow states:
+     Backlog → Ready → In Progress → In Review → Done
 
-Шаг 3. Импорт n8n workflows
-        ├── Импортировать 8 workflow-файлов
-        ├── Настроить credentials (Plane, Git, OpenCode, Telegram)
-        └── Активировать webhook-триггеры
+1.3. Создать API токен:
+     Settings → API Tokens → Create → сохранить токен
 
-Шаг 4. Конфигурация OpenCode
-        ├── Развернуть system-промпты
-        └── Проверить доступность API
+1.4. Настроить webhooks:
+     Settings → Webhooks → New Webhook
+     ├── URL: https://<n8n-host>/webhook/plane
+     ├── Events: issue.created, issue.updated, issue.comment.created
+     ├── Secret: сгенерировать и сохранить для верификации
+     └── Headers: Authorization: Bearer <plane-api-token>
+```
 
-Шаг 5. Настройка Git
-        ├── Настроить deploy key / токен
-        └── Убедиться что /workspace/.worktrees/ доступен
+**Шаг 2. Настройка n8n**
 
-Шаг 6. Регистрация Telegram бота
-        ├── @BotFather → получить токен
-        ├── Настроить webhook на n8n
-        └── Подключить chat ID пользователя
+```
+2.1. Создать credentials в n8n:
+     ├── Plane API:
+     │   ├── URL: https://<plane-host>/api/v1
+     │   ├── API Token: из шага 1.3
+     │   └── Webhook Secret: из шага 1.4
+     ├── Git Provider (GitHub/GitLab/Gitea):
+     │   ├── URL: https://<git-host>/api/v4 (или /api/v3)
+     │   ├── Token: personal access token с правами repo
+     │   └── SSH Key: для push (если нужно)
+     ├── OpenCode Server:
+     │   ├── URL: http://<opencode-host>:<port>
+     │   └── API Key: если требуется авторизация
+     └── Telegram Bot:
+         ├── Bot Token: от @BotFather
+         └── Chat ID: ID пользователя/группы
 
-Шаг 7. End-to-end валидация
-        ├── Создать тестовый тикет в Plane
-        └── Проследить прохождение всего пайплайна
+2.2. Импортировать workflows:
+     ├── dev-pipeline.json        — главный оркестратор
+     ├── agent-pm.json            — PM sub-workflow
+     ├── agent-tl.json            — TL sub-workflow
+     ├── agent-dev.json           — Dev sub-workflow
+     ├── agent-cr.json            — CR sub-workflow
+     ├── agent-qa.json            — QA sub-workflow
+     ├── git-workspace-manager.json — управление worktree
+     ├── telegram-bot.json        — обработка Telegram команд
+     └── healthcheck.json         — cron healthcheck
+
+2.3. Настроить переменные окружения n8n:
+     ├── WORKSPACE_ROOT=/workspace/.worktrees
+     ├── CONFIG_PATH=/workspace/config
+     ├── MAX_PARALLEL_SUBTASKS=5
+     ├── DEFAULT_TIMEOUT_MIN=30
+     └── TELEGRAM_CHAT_ID=<chat-id>
+
+2.4. Активировать все workflows:
+     ├── Включить все webhook-триггеры
+     ├── Включить cron для healthcheck (каждый час)
+     └── Проверить что все credentials привязаны к workflow
+```
+
+**Шаг 3. Настройка OpenCode Server**
+
+```
+3.1. Создать директорию промптов:
+     mkdir -p /workspace/config/prompts
+
+3.2. Развернуть system-промпты (из секции 8.5):
+     ├── /workspace/config/prompts/pm.system.md
+     ├── /workspace/config/prompts/tl.system.md
+     ├── /workspace/config/prompts/dev.system.md
+     ├── /workspace/config/prompts/cr.system.md
+     └── /workspace/config/prompts/qa.system.md
+
+3.3. Настроить конфигурацию агентов:
+     └── /workspace/config/agents.yaml (секция 8.4)
+
+3.4. Проверить доступность API:
+     curl http://<opencode-host>:<port>/api/health
+     → должен вернуть 200 OK
+
+3.5. Проверить что OpenCode может выполнять:
+     ├── git clone/push
+     ├── запуск тестов
+     ├── lint / typecheck
+     └── создание файлов в /workspace/.worktrees/
+```
+
+**Шаг 4. Настройка Git**
+
+```
+4.1. Создать директорию worktrees:
+     mkdir -p /workspace/.worktrees
+     chmod 755 /workspace/.worktrees
+     # Убедиться что .worktrees/ в .gitignore
+
+4.2. Настроить доступ к репозиториям:
+     ├── Вариант A (HTTPS):
+     │   ├── Создать Personal Access Token
+     │   ├── Сохранить в n8n credentials
+     │   └── URL: https://<token>@github.com/org/repo.git
+     └── Вариант B (SSH):
+         ├── Сгенерировать SSH key для n8n контейнера
+         ├── Добавить public key в Git provider
+         ├── Сохранить private key в n8n credentials
+         └── URL: git@github.com:org/repo.git
+
+4.3. Настроить git config для агентов:
+     git config --global user.name "AI Dev Team"
+     git config --global user.email "ai-dev-team@plane.local"
+
+4.4. Зарегистрировать проекты:
+     └── /workspace/config/projects.yaml (секция 8.3)
+         Для каждого проекта указать:
+         - id, name
+         - plane_project_id
+         - git_url
+         - default_branch
+```
+
+**Шаг 5. Настройка Telegram бота**
+
+```
+5.1. Создать бота через @BotFather:
+     ├── /newbot → имя бота
+     ├── Сохранить токен
+     └── /setdescription → описание бота
+
+5.2. Настроить webhook в n8n:
+     ├── URL: https://<n8n-host>/webhook/telegram
+     ├── Метод: POST
+     └── Настроить Telegram node в workflow telegram-bot.json
+
+5.3. Узнать Chat ID:
+     ├── Написать боту /start
+     ├── Проверить в n8n logs или через
+       curl https://api.telegram.org/bot<token>/getUpdates
+     └── Сохранить Chat ID в n8n credentials
+
+5.4. Настроить команды бота через @BotFather:
+     ├── /newcommand → task
+     ├── /newcommand → approve
+     ├── /newcommand → retry
+     ├── /newcommand → skip
+     ├── /newcommand → override
+     ├── /newcommand → status
+     ├── /newcommand → cancel
+     └── /newcommand → assign
+```
+
+**Шаг 6. Создание конфигурационных файлов**
+
+```
+/workspace/config/
+├── plane.yaml
+│   ├── api_url: "https://<plane-host>/api/v1"
+│   ├── api_token: "<token>"
+│   └── webhook_secret: "<secret>"
+├── n8n.yaml
+│   ├── api_url: "https://<n8n-host>/api/v1"
+│   └── api_key: "<key>"
+├── opencode.yaml
+│   ├── server_url: "http://<opencode-host>:<port>"
+│   └── api_key: "<key>"
+├── git.yaml
+│   ├── provider: "github" | "gitlab" | "gitea"
+│   ├── api_url: "https://<git-host>/api/v4"
+│   ├── auth_method: "ssh" | "token"
+│   └── ssh_key_path: "/workspace/.ssh/id_ed25519"
+├── telegram.yaml
+│   ├── bot_token: "<token>"
+│   └── chat_id: "<chat-id>"
+├── projects.yaml          # (см. секцию 8.3)
+├── agents.yaml            # (см. секцию 8.4)
+└── prompts/               # (см. секцию 8.5)
+```
+
+**Шаг 7. End-to-end валидация**
+
+```
+7.1. Создать тестовый тикет в Plane:
+     Title: [Feature] Добавить авторизацию через Google OAuth
+     Description: "Хочу чтобы пользователи могли логиниться через Google"
+
+7.2. Проверить прохождение пайплайна:
+     ├── PM: тикет получил label stage:spec, появился комментарий с вопросами
+     ├── PM: после ответа появился spec.md, label → stage:spec_ready
+     ├── User: /approve → label → stage:planning
+     ├── TL: появился architecture.md, созданы sub-issues
+     ├── Dev: для каждого sub-issue создан PR с TDD коммитами
+     ├── CR: PR получил review (approve или comments)
+     ├── QA: test report в комментарии
+     ├── Merge: PR merged в main
+     └── Done: тикет получил label stage:done, нотификация в Telegram
+
+7.3. Проверить обработку ошибок:
+     ├── Создать тикет с неоднозначным описанием → PM задаёт вопросы
+     ├── Проверить timeout → агент должен retry
+     ├── Проверить /retry команду → перезапуск этапа
+
+7.4. Проверить Telegram бота:
+     ├── /task "Добавить кнопку logout" → тикет создан в Plane
+     ├── /status <issue-id> → статус получен
+     └── Нотификации приходят при смене этапов
 ```
 
 ---
