@@ -1,0 +1,8 @@
+# /workspace/config/git.yaml
+# Git provider configuration (GitHub / GitLab / Gitea)
+
+provider: "github"
+api_url: "https://api.github.com"
+auth_method: "token"
+token: "<personal-access-token>"
+ssh_key_path: ""

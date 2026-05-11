@@ -1,0 +1,5 @@
+# /workspace/config/n8n.yaml
+# n8n API configuration
+
+api_url: "http://localhost:5678/api/v1"
+api_key: ""

@@ -1,0 +1,9 @@
+# /workspace/config/projects.yaml
+# Реестр проектов: plane project id -> git repo
+
+projects:
+  - id: "alpha"
+    name: "Project Alpha"
+    plane_project_id: "<plane-project-id>"
+    git_url: "git@github.com:org/alpha.git"
+    default_branch: "main"

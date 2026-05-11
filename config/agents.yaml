@@ -1,0 +1,47 @@
+# /workspace/config/agents.yaml
+# Agent role configuration
+
+agents:
+  pm:
+    role: "product-manager"
+    timeout_min: 20
+    max_retries: 3
+    tools: [Read, Glob, Grep, WebFetch, Write]
+    model: "deepseek-v4-pro"
+    prompt_file: "pm.system.md"
+
+  tl:
+    role: "tech-lead"
+    timeout_min: 25
+    max_retries: 3
+    tools: [Read, Glob, Grep, Write, Bash]
+    bash_restricted: true
+    model: "deepseek-v4-pro"
+    prompt_file: "tl.system.md"
+
+  dev:
+    role: "developer"
+    timeout_min: 45
+    max_retries: 2
+    max_review_cycles: 3
+    tdd_enforced: true
+    tools: [Read, Write, Edit, Bash, Glob, Grep]
+    model: "deepseek-v4-pro"
+    prompt_file: "dev.system.md"
+
+  cr:
+    role: "code-reviewer"
+    timeout_min: 20
+    max_retries: 2
+    tools: [Read, Glob, Grep, Bash]
+    bash_restricted: true
+    model: "deepseek-v4-pro"
+    prompt_file: "cr.system.md"
+
+  qa:
+    role: "qa-tester"
+    timeout_min: 30
+    max_retries: 2
+    tools: [Read, Glob, Grep, Bash]
+    model: "deepseek-v4-pro"
+    prompt_file: "qa.system.md"

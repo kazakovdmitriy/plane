@@ -1,0 +1,8 @@
+# /workspace/config/opencode.yaml
+# OpenCode Server configuration
+
+server_url: "http://localhost:3001"
+api_key: ""
+timeout_default_min: 30
+prompts_dir: "/workspace/config/prompts"
+worktrees_root: "/workspace/.worktrees"

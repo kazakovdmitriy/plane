@@ -1,0 +1,5 @@
+# /workspace/config/telegram.yaml
+# Telegram Bot configuration
+
+bot_token: "<bot-token-from-botfather>"
+chat_id: "<your-chat-id>"
