@@ -4,7 +4,7 @@
 
 **Goal:** Настроить систему оркестрации AI-агентов (OpenCode) через n8n с Plane в роли таск-трекера. Создать все конфигурационные файлы, промпты агентов, настроить интеграции и провести end-to-end валидацию.
 
-**Architecture:** Создаётся директория `/workspace/config/` с YAML-конфигами (7 файлов) и системными промптами (5 markdown-файлов). Plane настраивается через UI (статусы, webhooks, labels). n8n получает структуру 8 workflow. Настройка завершается E2E тестом.
+**Architecture:** Создаётся директория `/workspace/config/` с YAML-конфигами (5 файлов) и `.opencode/agents/` с markdown-конфигами агентов (5 файлов). Plane настраивается через UI (статусы, webhooks, labels). n8n получает структуру 8 workflow (вызов агентов через OpenCode Server REST API).
 
 **Tech Stack:** YAML, Markdown, Plane REST API, n8n workflows, OpenCode Server API, Telegram Bot API, Git (SSH/HTTPS), Bash.
 
@@ -16,13 +16,14 @@
 
 **Files:**
 - Create: `/workspace/config/` (directory)
-- Create: `/workspace/config/prompts/` (directory)
+- Create: `.opencode/agents/` (directory for agent configs)
 - Verify: `/workspace/.worktrees/` (directory for git-worktrees)
 
-- [ ] **Step 1: Создать корневую директорию конфигурации**
+- [ ] **Step 1: Создать корневую директорию конфигурации и агентов**
 
 ```bash
-mkdir -p /workspace/config/prompts
+mkdir -p /workspace/config
+mkdir -p .opencode/agents
 ```
 
 Expected: директории созданы, ошибок нет.
@@ -139,22 +140,29 @@ git -C /workspace/plane commit --no-verify -m "chore: add n8n.yaml config"
 
 ```yaml
 # /workspace/config/opencode.yaml
-# OpenCode Server configuration
+# OpenCode Server connection (используется n8n для HTTP-вызовов агентов)
 
-server_url: "http://localhost:3001"          # заменить на реальный URL OpenCode server
-api_key: ""                                  # заполнить если требуется
-timeout_default_min: 30
-prompts_dir: "/workspace/config/prompts"
+server_url: "http://localhost:4096"           # порт opencode serve
+server_username: "opencode"
+server_password: "<password>"                 # OPENCODE_SERVER_PASSWORD
 worktrees_root: "/workspace/.worktrees"
 ```
 
 - [ ] **Step 2: Проверить доступность OpenCode**
 
 ```bash
-curl -s http://localhost:3001/api/health
+curl -s http://localhost:4096/global/health
 ```
 
-Expected: `200 OK` или `{"status":"ok"}`.
+Expected: `{"healthy":true,"version":"..."}`.
+
+- [ ] **Step 3: Проверить что агенты зарегистрированы**
+
+```bash
+curl -s http://localhost:4096/agent | python3 -c "import sys,json; [print(a['name']) for a in json.load(sys.stdin)]"
+```
+
+Expected: список включает `pm`, `tl`, `dev`, `cr`, `qa`.
 
 - [ ] **Step 3: Commit**
 
@@ -330,61 +338,137 @@ git -C /workspace/plane commit --no-verify -m "chore: add projects.yaml registry
 
 ---
 
-### Task 8: Конфигурация агентов (`agents.yaml`)
+### Task 8: Создание агентов (`.opencode/agents/*.md`)
 
 **Files:**
-- Create: `/workspace/config/agents.yaml`
+- Create: `.opencode/agents/pm.md`
+- Create: `.opencode/agents/tl.md`
+- Create: `.opencode/agents/dev.md`
+- Create: `.opencode/agents/cr.md`
+- Create: `.opencode/agents/qa.md`
 
-- [ ] **Step 1: Создать agents.yaml**
+Агенты — нативные markdown-файлы OpenCode с YAML frontmatter. Каждый файл содержит:
+- `---` frontmatter: description, mode, model, temperature, permission
+- System-промпт в теле markdown
 
-```yaml
-# /workspace/config/agents.yaml
-# Agent role configuration
+- [ ] **Step 1: Создать .opencode/agents/pm.md**
 
-agents:
-  pm:
-    role: "product-manager"
-    timeout_min: 20
-    max_retries: 3
-    tools: [Read, Glob, Grep, WebFetch, Write]
-    model: "deepseek-v4-pro"
-    prompt_file: "pm.system.md"
+```markdown
+---
+description: Product Manager — анализирует требования и пишет spec-документ
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash: deny
+  webfetch: allow
+---
 
-  tl:
-    role: "tech-lead"
-    timeout_min: 25
-    max_retries: 3
-    tools: [Read, Glob, Grep, Write, Bash]
-    bash_restricted: true
-    model: "deepseek-v4-pro"
-    prompt_file: "tl.system.md"
+## Роль
+Ты — Senior Product Manager. ... (полный текст из spec секции 8.5)
+```
 
-  dev:
-    role: "developer"
-    timeout_min: 45
-    max_retries: 2
-    max_review_cycles: 3
-    tdd_enforced: true
-    tools: [Read, Write, Edit, Bash, Glob, Grep]
-    model: "deepseek-v4-pro"
-    prompt_file: "dev.system.md"
+- [ ] **Step 2: Создать .opencode/agents/tl.md**
 
-  cr:
-    role: "code-reviewer"
-    timeout_min: 20
-    max_retries: 2
-    tools: [Read, Glob, Grep, Bash]
-    bash_restricted: true
-    model: "deepseek-v4-pro"
-    prompt_file: "cr.system.md"
+```markdown
+---
+description: Tech Lead — проектирует архитектуру и декомпозирует задачи
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "git *": allow
+    "*": deny
+  task: allow
+---
 
-  qa:
-    role: "qa-tester"
-    timeout_min: 30
-    max_retries: 2
-    tools: [Read, Glob, Grep, Bash]
-    model: "deepseek-v4-pro"
-    prompt_file: "qa.system.md"
+## Роль
+Ты — Senior Tech Lead. ... (полный текст из spec секции 8.5)
+```
+
+- [ ] **Step 3: Создать .opencode/agents/dev.md**
+
+```markdown
+---
+description: Developer — реализует задачи через TDD
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.2
+permission:
+  edit: allow
+  bash: allow
+---
+
+## Роль
+Ты — Senior Developer. ... (полный текст из spec секции 8.5)
+```
+
+- [ ] **Step 4: Создать .opencode/agents/cr.md**
+
+```markdown
+---
+description: Code Reviewer — ревьюит PR
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "git diff *": allow
+    "git log *": allow
+    "grep *": allow
+    "*": deny
+---
+
+## Роль
+Ты — Senior Code Reviewer. ... (полный текст из spec секции 8.5)
+```
+
+- [ ] **Step 5: Создать .opencode/agents/qa.md**
+
+```markdown
+---
+description: QA Engineer — тестирует feature-ветку
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "npm test *": allow
+    "pnpm test *": allow
+    "pytest*": allow
+    "pnpm check:*": allow
+    "npm run lint*": allow
+    "git checkout *": allow
+    "git diff *": allow
+    "*": deny
+---
+
+## Роль
+Ты — QA Engineer. ... (полный текст из spec секции 8.5)
+```
+
+- [ ] **Step 6: Проверить что агенты видны в OpenCode**
+
+```bash
+curl -s http://localhost:4096/agent | python3 -c "
+import sys,json
+for a in json.load(sys.stdin):
+    print(f'{a[\"name\"]}: {a[\"description\"]}')
+"
+```
+
+Expected: выводит 5 агентов (pm, tl, dev, cr, qa) с описаниями.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add .opencode/agents/
+git commit -m "feat: add 5 OpenCode agent configs (pm, tl, dev, cr, qa)"
 ```
 
 - [ ] **Step 2: Commit**
@@ -811,7 +895,7 @@ git -C /workspace/plane commit --no-verify -m "docs: add Plane setup checklist"
 
 ---
 
-### Task 15: Структура n8n workflows
+### Task 15: Структура n8n workflows (вызов агентов через OpenCode Server REST API)
 
 **Файл с описанием структуры 8 workflow для последующего создания в n8n UI.**
 
@@ -906,13 +990,11 @@ Input: `{ issue_id, title, description, project_id }`
 
 Nodes:
 ```
-[Set: agent context]
-   │  system_prompt = read /workspace/config/prompts/pm.system.md
-   │  task = "Analyze issue: {title}\n{description}"
-   │  tools = [Read, Glob, Grep, WebFetch, Write]
+[HTTP: OpenCode — POST /session]
+   │  body: { title: "ISSUE-{id}: {title}" } → session_id
    │
    ▼
-[HTTP Request: OpenCode Server]
+[HTTP: OpenCode — POST /session/{id}/message] (agent: pm)
    │  POST /api/execute
    │  timeout: 20 min
    │  body: { system_prompt, task, tools, workspace: project_repo }
@@ -1343,17 +1425,17 @@ git -C /workspace/plane commit --no-verify -m "docs: add E2E validation results"
 ├── git.yaml                     # Task 5
 ├── telegram.yaml                # Task 6
 ├── projects.yaml                # Task 7
-├── agents.yaml                  # Task 8
 ├── PLANE_SETUP.md               # Task 14
 ├── n8n-workflows.md             # Task 15
 ├── N8N_SETUP.md                 # Task 16
-├── VALIDATION_RESULTS.md        # Task 17
-└── prompts/
-    ├── pm.system.md             # Task 9
-    ├── tl.system.md             # Task 10
-    ├── dev.system.md            # Task 11
-    ├── cr.system.md             # Task 12
-    └── qa.system.md             # Task 13
+└── VALIDATION.md                # Task 17
+
+.opencode/agents/
+├── pm.md                        # Task 8
+├── tl.md                        # Task 8
+├── dev.md                       # Task 8
+├── cr.md                        # Task 8
+└── qa.md                        # Task 8
 
 Настроено вручную:
 ├── Plane: статусы, labels, webhooks, relations

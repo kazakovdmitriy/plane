@@ -1,8 +1,7 @@
 # /workspace/config/opencode.yaml
-# OpenCode Server configuration
+# OpenCode Server connection (используется n8n для HTTP-вызовов агентов)
 
-server_url: "http://localhost:3001"
-api_key: ""
-timeout_default_min: 30
-prompts_dir: "/workspace/config/prompts"
+server_url: "http://localhost:4096"
+server_username: "opencode"
+server_password: "<password>"
 worktrees_root: "/workspace/.worktrees"

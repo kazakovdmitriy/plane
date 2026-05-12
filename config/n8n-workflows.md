@@ -68,26 +68,36 @@
 **Input:** { issue_id, title, description, project_id }
 
 ```
-[Set: agent context]
-   |  system_prompt = read /workspace/config/prompts/pm.system.md
-   |  task = "Analyze issue: {title}\n{description}"
-   |  tools = [Read, Glob, Grep, WebFetch, Write]
-   v
-[HTTP: OpenCode Server]
-   |  POST /api/execute
+[HTTP: OpenCode — create session]
+   |  POST /session
+   |  body: { title: "ISSUE-{issue_id}: {title}" }
+   |  → session_id
+
+[HTTP: OpenCode — send message with agent]
+   |  POST /session/{session_id}/message
    |  timeout: 20 min
-   |  body: { system_prompt, task, tools, workspace: project_repo }
+   |  body: {
+   |    agent: "pm",
+   |    model: "deepseek-v4-pro",
+   |    system: "Проект: {project_name}, репо: {git_url}",
+   |    parts: [{ type: "text", text: "Проанализируй тикет:\n# {title}\n{description}" }]
+   |  }
+   |  → response.parts[0].text — результат агента
    v
-[IF: result.status == "needs_clarification"]
-   |  -> HTTP: Plane API — add comment with question
-   |  -> HTTP: Plane API — add label "blocked:needs_input"
-   |  -> Telegram: notify user
-   |  -> Wait: webhook for comment reply
-   |  -> retry agent-pm with user's answer
+[IF: результат содержит "уточняющие вопросы" или "вопросы"]
+   |  → HTTP: Plane API — add comment with question
+   |  → HTTP: Plane API — add label "blocked:needs_input"
+   |  → Telegram: notify user
+   |  → Wait: webhook for comment reply
+   |  → HTTP: OpenCode — POST /session/{session_id}/message (продолжение с ответом)
    v
 [HTTP: Plane API — add comment with spec.md]
+   |  body: { comment: response.parts[0].text }
    v
 [HTTP: Plane API — move issue to Spec Review]
+   v
+[HTTP: OpenCode — delete session]
+   |  DELETE /session/{session_id}
    v
 [Telegram: "Spec ready for review: {issue_id}"]
 ```
@@ -100,15 +110,24 @@
 ```
 [HTTP: Plane API — get comment body (spec.md)]
    v
-[Set: agent context]
-   |  system_prompt = read /workspace/config/prompts/tl.system.md
-   |  task = spec.md content
-   |  tools = [Read, Glob, Grep, Write, Bash(readonly)]
-   v
-[HTTP: OpenCode Server]
+[HTTP: OpenCode — create session]
+   |  POST /session
+   |  body: { title: "ISSUE-{issue_id}: Architecture" }
+   |  → session_id
+
+[HTTP: OpenCode — send message with agent]
+   |  POST /session/{session_id}/message
    |  timeout: 25 min
+   |  body: {
+   |    agent: "tl",
+   |    model: "deepseek-v4-pro",
+   |    parts: [{ type: "text", text: "Спроектируй архитектуру:\n{spec.md}" }]
+   |  }
    v
 [HTTP: Plane API — add comment with architecture.md]
+   v
+[HTTP: OpenCode — delete session]
+   |  DELETE /session/{session_id}
    v
 [Loop: create sub-issues]
    |  For each decomposition item:
@@ -127,19 +146,25 @@
 **Input:** { sub_issue_id, worktree_path, branch, spec_url, architecture_url }
 
 ```
-[Set: agent context]
-   |  system_prompt = read /workspace/config/prompts/dev.system.md
-   |  task = sub_issue description
-   |  tools = [Read, Write, Edit, Bash, Glob, Grep]
-   |  workspace = worktree_path
-   |  env: worktree_path, branch_name
+[HTTP: OpenCode — create session]
+   |  POST /session
+   |  body: { title: "SUB-{sub_issue_id}: Development" }
+   |  → session_id
+
+[HTTP: OpenCode — send async (длительная задача)]
+   |  POST /session/{session_id}/prompt_async
+   |  body: {
+   |    agent: "dev",
+   |    model: "deepseek-v4-pro",
+   |    system: "worktree: {worktree_path}\nbranch: {branch}\nspec: {spec_url}\narch: {architecture_url}",
+   |    parts: [{ type: "text", text: "Реализуй sub-issue:\n{sub_issue_description}" }]
+   |  }
+   |  → 204 No Content
    v
-[HTTP: OpenCode Server]
-   |  timeout: 45 min
-   v
-[IF: result.error]
-   |  -> IF retry_count < 2 -> wait 2min -> retry
-   |  -> ELSE -> error handler
+[Wait: poll или SSE /global/event]
+   |  Poll: GET /session/{session_id}/message (каждые 30 сек)
+   |  timeout общий: 45 min
+   |  ждём пока не появится ответ от агента
    v
 [HTTP: Git API — create PR]
    |  POST /repos/{owner}/{repo}/pulls
@@ -156,6 +181,39 @@
 **Триггер:** Execute Workflow trigger
 **Input:** { pr_url, spec_url, architecture_url, sub_issue_id }
 
+```
+[HTTP: Git API — get PR diff]
+   v
+[HTTP: OpenCode — create session]
+   |  POST /session
+   |  body: { title: "SUB-{sub_issue_id}: Code Review" }
+   |  → session_id
+
+[HTTP: OpenCode — send message with agent]
+   |  POST /session/{session_id}/message
+   |  timeout: 20 min
+   |  body: {
+   |    agent: "cr",
+   |    model: "deepseek-v4-pro",
+   |    parts: [{
+   |      type: "text",
+   |      text: "Проведи code review PR:\n\nSpec: {spec_url}\nArchitecture: {architecture_url}\n\nPR Diff:\n{pr_diff}"
+   |    }]
+   |  }
+   v
+[HTTP: OpenCode — delete session]
+   |  DELETE /session/{session_id}
+   v
+[SWITCH: parse result for PASS / FAIL]
+   ├── PASS:
+   │   → HTTP: Git API — approve PR
+   │   → RETURN: { status: "pass" }
+   ├── PASS+NOTE:
+   │   → HTTP: Git API — approve PR + notes comment
+   │   → RETURN: { status: "pass" }
+   └── FAIL:
+       → HTTP: Git API — request changes + comment
+       → RETURN: { status: "fail", comments: [...] }
 ```
 [HTTP: Git API — get PR diff]
    v
@@ -185,16 +243,25 @@
 **Input:** { branch, spec_url, sub_issue_id, worktree_path }
 
 ```
-[Set: agent context]
-   |  system_prompt = read /workspace/config/prompts/qa.system.md
-   |  task = "Test branch {branch} against spec at {spec_url}"
-   |  tools = [Read, Glob, Grep, Bash]
-   |  workspace = worktree_path
-   v
-[HTTP: OpenCode Server]
+[HTTP: OpenCode — create session]
+   |  POST /session
+   |  body: { title: "SUB-{sub_issue_id}: QA Testing" }
+   |  → session_id
+
+[HTTP: OpenCode — send message with agent]
+   |  POST /session/{session_id}/message
    |  timeout: 30 min
+   |  body: {
+   |    agent: "qa",
+   |    model: "deepseek-v4-pro",
+   |    system: "worktree: {worktree_path}\nbranch: {branch}",
+   |    parts: [{ type: "text", text: "Протестируй feature-ветку. Spec: {spec_url}\n{sub_issue_description}" }]
+   |  }
    v
-[SWITCH: result.status]
+[HTTP: OpenCode — delete session]
+   |  DELETE /session/{session_id}
+   v
+[SWITCH: parse result for PASS / FAIL / BUG]
    +-- PASS:
    |   -> HTTP: Plane API — comment test report
    |   -> RETURN: { status: "pass" }
@@ -275,7 +342,7 @@
 **Триггер:** Cron (every 1 hour)
 
 ```
-[HTTP: OpenCode /api/health]
+[HTTP: OpenCode /global/health]
 [HTTP: Plane API /api/v1/auth/me/]
 [HTTP: Git API /user]
    v
