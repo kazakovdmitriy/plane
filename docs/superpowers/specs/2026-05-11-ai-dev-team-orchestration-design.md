@@ -58,15 +58,17 @@ PM ──[spec approved]──→ TL ──[subtasks created]──→ DEV
                                                       └──→ QA (параллельно)
 ```
 
-### 2.3 Доступные инструменты по ролям
+### 2.3 Разрешения агентов (OpenCode permissions)
 
-| Роль | Read | Write | Edit | Bash | Glob | Grep | WebFetch |
-|---|---|---|---|---|---|---|---|
-| PM | + | + (spec) | - | - | + | + | + |
-| TL | + | + (plan) | - | + (readonly) | + | + | - |
-| Dev | + | + | + | + | + | + | - |
-| CR | + | - | - | + (readonly) | + | + | - |
-| QA | + | - | - | + (тесты) | + | + | - |
+Агенты настраиваются через `.opencode/agents/<role>.md`. Permissions задаются в YAML frontmatter.
+
+| Роль | edit | bash | webfetch | task | read/glob/grep |
+|---|---|---|---|---|---|
+| PM | deny | deny | allow | deny | allow |
+| TL | deny | ask (git-only) | deny | allow | allow |
+| Dev | allow | allow | deny | deny | allow |
+| CR | deny | allow (readonly) | deny | deny | allow |
+| QA | deny | allow (test+lsp) | deny | deny | allow |
 
 ---
 
@@ -146,32 +148,35 @@ TICKET_CREATED
 └── healthcheck            # Каждый час: ping сервисов, нотификация
 ```
 
-### 3.4 Протокол взаимодействия агент ↔ n8n
+### 3.4 Протокол вызова агента через n8n
 
-Каждый агент — stateless вызов OpenCode. Состояние хранится в Plane (статусы, комментарии, положение на канбан-доске). n8n передаёт агенту только нужный контекст:
+Каждый агент — подсессия OpenCode. Состояние задачи хранится в Plane (статусы, комментарии). n8n создаёт сессию, отправляет сообщение, получает ответ:
 
 ```json
-// Agent Input
+// n8n → OpenCode: создание сессии
+POST /session
 {
-  "role": "developer",
-  "task": { "sub_issue": "..." },
-  "context": {
-    "spec_url": "https://plane.example.com/issues/ISSUE-42#comment-1",
-    "architecture_url": "https://plane.example.com/issues/ISSUE-42#comment-2",
-    "repo_url": "git@github.com:org/alpha.git",
-    "worktree_path": "/workspace/.worktrees/alpha-ISSUE-42/",
-    "branch": "issue-42-add-auth"
-  }
+  "title": "ISSUE-42: Add Google OAuth"
 }
+→ { "id": "sess-abc123" }
 
-// Agent Output
+// n8n → OpenCode: вызов агента (синхронный)
+POST /session/sess-abc123/message
 {
-  "status": "success" | "needs_clarification" | "blocked" | "error",
-  "comment": "...",
-  "artifacts": ["pr_url"],
-  "next_action": "approve" | "continue" | "retry"
+  "agent": "dev",                    // имя агента из .opencode/agents/
+  "model": "deepseek-v4-pro",
+  "system": "repo: github.com/org/alpha\nbranch: issue-42-auth",
+  "parts": [
+    {
+      "type": "text",
+      "text": "Реализуй sub-issue SUB-001: добавить Google OAuth endpoint..."
+    }
+  ]
 }
+→ { "info": {...}, "parts": [{ "type": "text", "text": "## PR создан\n..." }] }
 ```
+
+**n8n извлекает результат:** `response.parts[0].text` содержит ответ агента (spec, architecture, PR summary, review, test report).
 
 ---
 
@@ -279,22 +284,64 @@ n8n управляет репозиториями через API:
 └── Merge: только при CR passed + QA passed
 ```
 
-### 4.4 OpenCode API
+### 4.4 OpenCode Server API
+
+OpenCode Server запускается командой `opencode serve --port 4096` и предоставляет REST API. n8n вызывает агентов через HTTP.
+
+**Аутентификация:** HTTP Basic Auth (`OPENCODE_SERVER_PASSWORD` + `OPENCODE_SERVER_USERNAME`) или без пароля в локальной сети.
+
+**Жизненный цикл сессии для одной задачи:**
 
 ```
-n8n → HTTP → OpenCode Server:
-├── endpoint: POST /api/execute
-├── payload:
-│   ├── system_prompt:  (зависит от роли агента)
-│   ├── task:           (конкретное задание)
-│   ├── context:        (ссылки на spec, architecture, sub-task)
-│   ├── workspace:      (путь к worktree)
-│   └── tools:          (разрешённые инструменты)
-├── response:
-│   ├── output:         (текст/код результат)
-│   ├── artifacts:      (созданные файлы)
-│   └── exit_code
-└── timeout: настраивается на роль (20-45 мин)
+n8n → OpenCode Server (порт 4096):
+
+# Шаг 1: Создать сессию
+POST /session
+body: { "title": "ISSUE-42: Add Google OAuth" }
+→   { "id": "sess-abc123", ... }
+
+# Шаг 2: Отправить сообщение с указанием агента (синхронно — ждём ответ)
+POST /session/sess-abc123/message
+body: {
+  "agent": "pm",
+  "model": "deepseek-v4-pro",
+  "system": "Дополнительный контекст: проект alpha, репо: github.com/org/alpha.git",
+  "parts": [
+    {
+      "type": "text",
+      "text": "Проанализируй тикет:\n\n# ISSUE-42\nДобавить авторизацию через Google OAuth\n\nПользователи должны логиниться через Google..."
+    }
+  ]
+}
+→   { "info": {...}, "parts": [{ "type": "text", "text": "## Spec: ..." }] }
+
+# Шаг 3 (альтернативный): Асинхронная отправка (для длительных задач)
+POST /session/sess-abc123/prompt_async
+body: { ... тот же формат ... }
+→   204 No Content   # не ждёт ответа
+#    результат приходит через SSE: GET /global/event
+```
+
+**Agent resolution:** Поле `agent` в теле запроса — это имя агента из `.opencode/agents/<name>.md`. Агент автоматически применяет: system-промпт, модель, permissions, temperature.
+
+**Протокол для n8n:**
+- PM/TL/CR/QA — синхронный вызов (`/message`), timeout n8n = таймаут агента
+- Dev — асинхронный (`/prompt_async`), результат через poll `/session/:id/message` или SSE `/global/event`
+
+```
+n8n Workflow (пример agent-pm):
+
+[HTTP Request: POST /session]
+  body: { title: "ISSUE-{id}: {title}" }
+  → сохранить session_id
+
+[HTTP Request: POST /session/{session_id}/message]
+  body: { agent: "pm", model: "{model}", parts: [{ type: "text", text: "{task}" }] }
+  timeout: 20 min
+  → response.parts[0].text содержит результат (spec.md)
+
+[HTTP Request: DELETE /session/{session_id}]
+  → очистка после использования
 ```
 
 ---
@@ -659,20 +706,20 @@ QA не может pass если:
 ### 8.2 Структура конфигурационных файлов
 
 ```
-config/
+/workspace/config/
 ├── plane.yaml              # Plane API токены, webhook secret
 ├── n8n.yaml                # n8n API endpoint, auth
-├── opencode.yaml           # OpenCode server URL, агент-токены
+├── opencode.yaml           # OpenCode server URL, секреты
 ├── git.yaml                # Git провайдер, токены
 ├── telegram.yaml           # Bot токен, chat IDs
-├── projects.yaml           # Реестр проектов
-├── agents.yaml             # Конфигурация агентов
-└── prompts/                # System-промпты ролей
-    ├── pm.system.md
-    ├── tl.system.md
-    ├── dev.system.md
-    ├── cr.system.md
-    └── qa.system.md
+└── projects.yaml           # Реестр проектов
+
+.opencode/agents/           # Агенты OpenCode (нативные markdown-конфиги)
+├── pm.md                   # Product Manager
+├── tl.md                   # Tech Lead
+├── dev.md                  # Developer
+├── cr.md                   # Code Reviewer
+└── qa.md                   # QA Tester
 ```
 
 ### 8.3 Конфигурация проектов (`projects.yaml`)
@@ -691,101 +738,178 @@ projects:
     default_branch: "develop"
 ```
 
-### 8.4 Конфигурация агентов (`agents.yaml`)
+### 8.4 Конфигурация OpenCode (`opencode.yaml` + `.opencode/agents/`)
 
+Агенты настраиваются как нативные markdown-файлы OpenCode в `.opencode/agents/`. Этот механизм напрямую поддерживается OpenCode — каждый файл определяет агента, его разрешения и модель.
+
+**`opencode.yaml`** (секреты и URL):
 ```yaml
-agents:
-  pm:
-    role: "product-manager"
-    timeout_min: 20
-    max_retries: 3
-    tools: [Read, Glob, Grep, WebFetch, Write]
-    model: "deepseek-v4-pro"
+# /workspace/config/opencode.yaml
+# OpenCode Server connection (для n8n)
 
-  tl:
-    role: "tech-lead"
-    timeout_min: 25
-    max_retries: 3
-    tools: [Read, Glob, Grep, Write, Bash]
-    bash_restricted: true
-    model: "deepseek-v4-pro"
-
-  dev:
-    role: "developer"
-    timeout_min: 45
-    max_retries: 2
-    max_review_cycles: 3
-    tdd_enforced: true
-    tools: [Read, Write, Edit, Bash, Glob, Grep]
-    model: "deepseek-v4-pro"
-
-  cr:
-    role: "code-reviewer"
-    timeout_min: 20
-    max_retries: 2
-    tools: [Read, Glob, Grep, Bash]
-    bash_restricted: true
-    model: "deepseek-v4-pro"
-
-  qa:
-    role: "qa-tester"
-    timeout_min: 30
-    max_retries: 2
-    tools: [Read, Glob, Grep, Bash]
-    model: "deepseek-v4-pro"
+server_url: "http://localhost:4096"
+server_username: "opencode"
+server_password: "<password>"
+worktrees_root: "/workspace/.worktrees"
 ```
 
-### 8.5 System-промпты (ключевые фрагменты)
+### 8.5 Агенты OpenCode (`.opencode/agents/*.md`)
 
-**PM Agent** (`prompts/pm.system.md`):
+Каждый агент — markdown-файл с YAML frontmatter. Нативная фича OpenCode, не требует дополнительного парсинга.
+
+**PM Agent** (`.opencode/agents/pm.md`):
 
 ```markdown
+---
+description: Product Manager — анализирует требования и пишет spec-документ
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash: deny
+  webfetch: allow
+---
+
 ## Роль
 Ты — Senior Product Manager в команде AI-агентов. Проект: {project_name}.
 Превращаешь поверхностное описание задачи в spec-документ.
 
 ## Процесс
 1. Изучи тикет и кодовую базу проекта (README, docs/, код)
-2. Если требования неясны — задай КОНКРЕТНЫЕ вопросы комментарием
-   в Plane. Не гадай. Не додумывай.
-3. Когда всё понятно — напиши spec.md по шаблону {spec_template}
+2. Если требования неясны — задай КОНКРЕТНЫЕ вопросы комментарием в Plane. Не гадай.
+3. Когда всё понятно — напиши spec.md по шаблону
 4. Опубликуй spec комментарием и запроси approve
+
+## Шаблон spec.md
+### Spec: {название фичи}
+#### Цель
+{1-2 предложения}
+#### Функциональные требования
+- FR-001: {требование}
+#### Нефункциональные требования
+- NFR-001: {требование}
+#### Граничные случаи
+#### Критерии приёмки
+#### Ограничения (out of scope)
 
 ## Правила
 - Не пиши код
 - Не более 3 вопросов за раз
-- Пиши spec на русском языке
+- Пиши spec на русском
 - Будь лаконичен
 ```
 
-**Developer Agent** (`prompts/dev.system.md`):
+**TL Agent** (`.opencode/agents/tl.md`):
 
 ```markdown
+---
+description: Tech Lead — проектирует архитектуру и декомпозирует задачи
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "git *": allow
+    "*": deny
+  task: allow
+---
+
+## Роль
+Ты — Senior Tech Lead. Проектируешь архитектуру на основе spec и декомпозируешь задачу на sub-issues.
+
+## Процесс
+1. Прочитай spec.md и изучи кодовую базу
+2. Спроектируй архитектурное решение
+3. Разбей на независимые sub-issues
+4. Опубликуй architecture.md в комментарий
+5. Создай sub-issues в Plane с настройкой связей blocked by
+
+## Шаблон architecture.md
+### Architecture: {название фичи}
+#### Компоненты и интерфейсы
+#### Схема данных
+#### Маршрут изменений
+#### Декомпозиция на подзадачи
+- SUB-001: **{название}** — {описание, результат, зависимости}
+
+## Правила
+- Не пиши код реализации
+- Используй существующие паттерны проекта
+- Sub-issues максимально независимы
+- Настрой связи: родитель blocked by sub-issue, sub-issue blocks родитель
+```
+
+**Dev Agent** (`.opencode/agents/dev.md`):
+
+```markdown
+---
+description: Developer — реализует задачи через TDD (Test-Driven Development)
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.2
+permission:
+  edit: allow
+  bash: allow
+---
+
 ## Роль
 Ты — Senior Developer. Реализуешь задачи строго по TDD.
 
-## ЖЁСТКИЙ TDD ЦИКЛ
-НЕЛЬЗЯ писать код реализации до теста:
+## ЖЁСТКИЙ TDD ЦИКЛ (порядок не нарушать)
 
-1. RED   → написать падающий тест. Запустить. Должен быть красный.
-2. GREEN → написать МИНИМАЛЬНЫЙ код чтоб тест прошёл. Запустить. Зелёный.
-3. REFACTOR → улучшить код не ломая тесты. Запустить. Зелёный.
-4. COMMIT → осмысленный коммит. Повторить.
+### 1. RED — написать падающий тест
+- Изучи существующие тесты, используй тот же фреймворк
+- Напиши тест на ОДНО требование из spec
+- Запусти — должен УПАСТЬ (красный)
+
+### 2. GREEN — написать минимальный код
+- Напиши МИНИМАЛЬНЫЙ код для прохождения теста
+- Запусти ВСЕ тесты — должны быть зелёными
+
+### 3. REFACTOR — улучшить код
+- Убери дублирование, улучши читаемость
+- Не меняй поведение
+- Запусти ВСЕ тесты — должны остаться зелёными
+
+### 4. COMMIT
+- Осмысленное сообщение: "feat: {что сделано}"
+- Повтори цикл для следующего теста
+
+## После TDD
+1. Запусти линтер и typecheck (блокирует коммит если ошибки)
+2. Запушь ветку: `git push origin {branch_name}`
+3. Создай PR через Git API
+4. Оставь комментарий в sub-issue: URL PR + summary
 
 ## Правила
-- Изучи существующие тесты, используй тот же фреймворк
+- Worktree: {worktree_path}, ветка: {branch_name}
+- Не коммить если lint/typecheck/test не прошли
+- Не добавляй комментарии в код без необходимости
 - Следуй код-стайлу проекта
-- Не коммить если lint/typecheck не прошёл
-- Не добавляй комментарии в код без явной необходимости
-- Работаешь в изолированном worktree: {worktree_path}
-- Ветка: {branch_name}
+- Не пуши в main/master
 ```
 
-**Code Reviewer Agent** (`prompts/cr.system.md`):
+**CR Agent** (`.opencode/agents/cr.md`):
 
 ```markdown
+---
+description: Code Reviewer — ревьюит PR на качество, безопасность и соответствие spec
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "git diff *": allow
+    "git log *": allow
+    "grep *": allow
+    "*": deny
+---
+
 ## Роль
-Ты — Senior Code Reviewer. Ревьюишь PR.
+Ты — Senior Code Reviewer. Ревьюишь PR. Работаешь параллельно с QA.
 
 ## Чек-лист
 [ ] Код соответствует spec и architecture
@@ -798,24 +922,42 @@ agents:
 [ ] Все тесты проходят, coverage не упал
 
 ## Результат
-- PASS: approve PR
+- PASS: approve PR ("LGTM")
 - PASS+NOTE: approve с неблокирующими замечаниями
-- FAIL: Запрос изменений с указанием строк
+- FAIL: Request Changes с указанием строк и обоснованием
 
 ## Правила
 - Аргументируй каждое замечание
 - Не блокируй из-за субъективных предпочтений
+- CR проверяет КОД, QA проверяет ПОВЕДЕНИЕ
 ```
 
-**QA Agent** (`prompts/qa.system.md`):
+**QA Agent** (`.opencode/agents/qa.md`):
 
 ```markdown
+---
+description: QA Engineer — тестирует feature-ветку и ищет баги
+mode: subagent
+model: deepseek-v4-pro
+temperature: 0.1
+permission:
+  edit: deny
+  bash:
+    "npm test *": allow
+    "pnpm test *": allow
+    "pytest*": allow
+    "pnpm check:*": allow
+    "npm run lint*": allow
+    "git checkout *": allow
+    "*": deny
+---
+
 ## Роль
-Ты — QA Engineer. Проверяешь feature-ветку.
+Ты — QA Engineer. Проверяешь feature-ветку на соответствие spec и отсутствие багов.
 
 ## Процесс
 1. Запусти test suite — должно быть зелёным
-2. Запусти lint и typecheck
+2. Запусти линтеры и typecheck
 3. Изучи spec → придумай edge-case тесты:
    - Граничные значения
    - Пустые/null входные данные
@@ -827,11 +969,11 @@ agents:
 ## Результат
 - PASS: все тесты зелёные, coverage не упал
 - FAIL: красные тесты → детальный отчёт
-- BUG: баг не покрытый тестами → баг-репорт в Plane
+- BUG: баг не покрытый тестами → баг-репорт в Plane (related to sub-issue)
 
 ## Правила
 - НЕ исправляешь код. Только находишь проблемы.
-- Не дублируй работу CR: CR проверяет код, ты — поведение.
+- QA проверяет ПОВЕДЕНИЕ, CR проверяет КОД.
 ```
 
 ### 8.6 Схема данных Plane
@@ -968,30 +1110,36 @@ Webhooks:
      └── Проверить что все credentials привязаны к workflow
 ```
 
-**Шаг 3. Настройка OpenCode Server**
-
+Шаг 3. Настройка OpenCode Server
 ```
-3.1. Создать директорию промптов:
-     mkdir -p /workspace/config/prompts
 
-3.2. Развернуть system-промпты (из секции 8.5):
-     ├── /workspace/config/prompts/pm.system.md
-     ├── /workspace/config/prompts/tl.system.md
-     ├── /workspace/config/prompts/dev.system.md
-     ├── /workspace/config/prompts/cr.system.md
-     └── /workspace/config/prompts/qa.system.md
+3.1. Запустить сервер (если ещё не):
+     opencode serve --port 4096
+     (или убедиться что уже запущен)
 
-3.3. Настроить конфигурацию агентов:
-     └── /workspace/config/agents.yaml (секция 8.4)
+3.2. Настроить пароль (опционально, для удалённого доступа):
+     export OPENCODE_SERVER_PASSWORD=<password>
+     export OPENCODE_SERVER_USERNAME=opencode
+
+3.3. Создать агентов:
+     ├── .opencode/agents/pm.md (создать с YAML frontmatter)
+     ├── .opencode/agents/tl.md
+     ├── .opencode/agents/dev.md
+     ├── .opencode/agents/cr.md
+     └── .opencode/agents/qa.md
+     (Содержимое — из секции 8.5)
 
 3.4. Проверить доступность API:
-     curl http://<opencode-host>:<port>/api/health
-     → должен вернуть 200 OK
+     curl http://localhost:4096/global/health
+     → { "healthy": true, "version": "..." }
 
-3.5. Проверить что OpenCode может выполнять:
-     ├── git clone/push
-     ├── запуск тестов
-     ├── lint / typecheck
+3.5. Проверить что агенты зарегистрированы:
+     curl http://localhost:4096/agent
+     → [..., { "name": "pm", ... }, { "name": "dev", ... }, ...]
+
+3.6. Проверить что OpenCode имеет доступ:
+     ├── git clone/push (если настроен SSH/token)
+     ├── запуск тестов в репозиториях
      └── создание файлов в /workspace/.worktrees/
 ```
 
@@ -1061,27 +1209,19 @@ Webhooks:
 
 ```
 /workspace/config/
-├── plane.yaml
-│   ├── api_url: "https://<plane-host>/api/v1"
-│   ├── api_token: "<token>"
-│   └── webhook_secret: "<secret>"
-├── n8n.yaml
-│   ├── api_url: "https://<n8n-host>/api/v1"
-│   └── api_key: "<key>"
-├── opencode.yaml
-│   ├── server_url: "http://<opencode-host>:<port>"
-│   └── api_key: "<key>"
-├── git.yaml
-│   ├── provider: "github" | "gitlab" | "gitea"
-│   ├── api_url: "https://<git-host>/api/v4"
-│   ├── auth_method: "ssh" | "token"
-│   └── ssh_key_path: "/workspace/.ssh/id_ed25519"
-├── telegram.yaml
-│   ├── bot_token: "<token>"
-│   └── chat_id: "<chat-id>"
-├── projects.yaml          # (см. секцию 8.3)
-├── agents.yaml            # (см. секцию 8.4)
-└── prompts/               # (см. секцию 8.5)
+├── plane.yaml               # { api_url, api_token, webhook_secret }
+├── n8n.yaml                 # { api_url, api_key }
+├── opencode.yaml            # { server_url, server_username, server_password }
+├── git.yaml                 # { provider, api_url, auth_method, token }
+├── telegram.yaml            # { bot_token, chat_id }
+└── projects.yaml            # [{ id, name, plane_project_id, git_url, default_branch }]
+
+.opencode/agents/            # Агенты (нативные конфиги OpenCode)
+├── pm.md                    # Product Manager
+├── tl.md                    # Tech Lead  
+├── dev.md                   # Developer
+├── cr.md                    # Code Reviewer
+└── qa.md                    # QA Tester
 ```
 
 **Шаг 7. End-to-end валидация**
