@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"os"
 	"time"
 
 	"github.com/makeplane/plane-cli/internal/api"
 	"github.com/makeplane/plane-cli/internal/config"
+	"github.com/makeplane/plane-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -16,6 +18,7 @@ var (
 	flagMaxRetries int
 	flagTimeout    time.Duration
 	flagNoColor    bool
+	exitCode       = 0
 )
 
 var rootCmd = &cobra.Command{
@@ -29,6 +32,8 @@ var rootCmd = &cobra.Command{
 func Execute() error {
 	return rootCmd.Execute()
 }
+
+func ExitCode() int { return exitCode }
 
 func init() {
 	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "API token (overrides PLANE_TOKEN)")
@@ -65,4 +70,24 @@ func resolveContext() (*api.Client, error) {
 	return api.NewClient(token, apiURL, ws, prj, cfg), nil
 }
 
-func getEnv(key string) string { return "" }
+func getEnv(key string) string { return os.Getenv(key) }
+
+func handleAPIError(code int, err error, body []byte) {
+	switch {
+	case err == api.ErrCircuitBreakerOpen:
+		exitCode = 2
+		output.WriteError("circuit_breaker_open", "Circuit breaker open after consecutive failures")
+	case code == 401 || code == 403:
+		exitCode = 1
+		output.WriteError("unauthorized", "Invalid or missing API token")
+	case code == 404:
+		exitCode = 1
+		output.WriteError("not_found", "Resource not found")
+	case code >= 500:
+		exitCode = 1
+		output.WriteError("server_error", "Plane API server error")
+	default:
+		exitCode = 4
+		output.WriteError("network", err.Error())
+	}
+}

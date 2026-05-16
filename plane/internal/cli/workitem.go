@@ -22,6 +22,7 @@ var wiListCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -59,6 +60,7 @@ var wiGetCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -78,6 +80,7 @@ var wiCreateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -121,6 +124,7 @@ var wiUpdateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -161,6 +165,7 @@ var wiDeleteCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -181,6 +186,7 @@ var wiCommentListCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -201,6 +207,7 @@ var wiCommentAddCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -272,17 +279,3 @@ func handleWorkItemsResponse(body []byte) {
 	output.WriteItems(items)
 }
 
-func handleAPIError(code int, err error, body []byte) {
-	switch {
-	case err == api.ErrCircuitBreakerOpen:
-		output.WriteError("circuit_breaker_open", "Circuit breaker open after consecutive failures")
-	case code == 401 || code == 403:
-		output.WriteError("unauthorized", "Invalid or missing API token")
-	case code == 404:
-		output.WriteError("not_found", "Resource not found")
-	case code >= 500:
-		output.WriteError("server_error", "Plane API server error")
-	default:
-		output.WriteError("api_error", err.Error())
-	}
-}

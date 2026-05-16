@@ -5,7 +5,7 @@ LDFLAGS = -ldflags="-s -w"
 .PHONY: build build-all clean test
 
 build:
-	$(GO) build $(LDFLAGS) -o bin/$(APP_NAME) ./cmd/plane
+	$(GO) build -o bin/$(APP_NAME) ./cmd/plane
 
 build-linux-amd64:
 	GOOS=linux GOARCH=amd64 $(GO) build $(LDFLAGS) -o bin/$(APP_NAME)-linux-amd64 ./cmd/plane

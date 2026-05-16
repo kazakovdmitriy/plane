@@ -13,6 +13,7 @@ var labelListCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
@@ -31,6 +32,7 @@ var labelCreateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := resolveContext()
 		if err != nil {
+			exitCode = 3
 			output.WriteError("missing_context", err.Error())
 			return nil
 		}
