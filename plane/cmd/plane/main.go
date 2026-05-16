@@ -3,9 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+
+	"github.com/makeplane/plane-cli/internal/cli"
 )
 
 func main() {
-	fmt.Println("plane CLI")
-	os.Exit(0)
+	if err := cli.Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "plane: %v\n", err)
+		os.Exit(1)
+	}
 }
